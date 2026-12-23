@@ -1,8 +1,18 @@
 # Multi-Cloud Failover
 
-A disaster recovery project for a stateful web application, exploring PostgreSQL replication, controlled failover, and recovery across independent environments.
+This lab runs a FastAPI issue tracker on two independent K3s clusters. AWS starts as the writer. If EC2 fails, a Python controller on Azure coordinates failover, rebuilds AWS as a standby, and switches writes back after the databases synchronize.
 
-The current implementation runs a complete local environment: two FastAPI instances, two PostgreSQL 17 databases, asynchronous streaming replication, and a shared HTTP entry point. An Issues application provides a persistent workload for checking data integrity before and after role changes.
+## Cloud architecture
+
+[![AWS and Azure K3s clusters with Route 53 routing, PostgreSQL WAL replication over WireGuard, and an Azure recovery controller](images/multi-cloud-recovery-overview.png)](images/multi-cloud-recovery-overview.png)
+
+The diagram shows the initial roles in the cloud lab. The test infrastructure has since been removed. To run the application locally, see [Quick start](#quick-start).
+
+- **Requests.** Route 53 answers DNS queries based on writer health at `/health/database`. The browser connects directly to the selected Traefik ingress over HTTPS.
+- **Replication.** PostgreSQL 17 streams WAL asynchronously over WireGuard. During AWS rejoin, Azure sends data back to AWS.
+- **Recovery.** The [controller](scripts/cloud/recovery.py) confirms EC2 has stopped before promoting Azure. For failback, it pauses writes, waits for AWS to replay the final WAL position, stops PostgreSQL on Azure, then promotes AWS and rebuilds the Azure standby.
+
+> **Network note:** The diagram lists application ports alongside firewall rules. Port 8080 serves the internal FastAPI workload and PostgreSQL uses TCP 5432 on the private tunnel. Neither requires public ingress. See the [AWS](deploy/terraform/aws/security.tf) and [Azure](deploy/terraform/azure/security.tf) rules.
 
 ## Project status
 
@@ -31,8 +41,14 @@ The current implementation runs a complete local environment: two FastAPI instan
 | Certificate renewal integration | Certbot timers and renewal dry-runs with Kubernetes TLS Secret deploy hooks validated on both clouds |
 | Cloud traffic failover and recovery | Manual AWS-to-Azure failover, AWS rejoin, controlled failback, and Azure rejoin functionally validated |
 | Automatic cloud failover controller | Azure-hosted systemd watcher validated through EC2-loss detection, confirmed stopped state, promotion, writer verification, and DNS/data checks |
+| Automated recovery | EC2 restart, AWS rejoin, controlled failback and Azure standby restoration validated on cloud VMs |
+| [External monitoring](docs/instruction/giaidoan8_giam_sat_doc_lap.md) | Blackbox Exporter, Prometheus and Grafana monitored both origins and the shared hostname |
 
-The AWS Terraform root module provisions networking, host access rules, EC2, SSH Key Pair, and Elastic IP in Singapore. The subnet AZ and Ubuntu AMI are pinned. Deployment, post-apply consistency checks, and SSH access were validated. A separate Azure root module provisions the Resource Group, VNet, subnet, NSG and access rules, Static Public IP, NIC, and Ubuntu VM. Its image version and VM zone are pinned, and deployment and SSH access were validated. Both environments were recreated for Stage 5. Each cloud runs an independent single-node K3s v1.35.1+k3s1 cluster. PostgreSQL 17 uses retained local storage and asynchronous WAL streaming over a peer-restricted WireGuard tunnel. A new probe record written on AWS was read on Azure. Both clusters run the same application image digest. HTTP checks confirmed version, environment, database roles, and writer health. Issue details, comments, and create/close/reopen history matched between AWS and Azure, and the operator confirmed standby write rejection. Stages 5 and 6 acceptance is complete. Route 53 serves origin records and the shared application hostname with writer-aware failover records. HTTPS and the shared-hostname certificate were verified on both clouds. Certbot renewal dry-runs with deploy hooks passed on both VMs. Manual AWS-to-Azure failover has been validated with EC2 fencing, database promotion, shared-hostname DNS/HTTPS, and application read/write checks. AWS rejoin, controlled failback, and Azure rejoin have passed functional acceptance. New transactions were verified on both rebuilt standbys, and final shared-hostname DNS/HTTPS selected the writable AWS primary. An Azure-hosted systemd watcher also completed an EC2-loss exercise with automatic standby promotion, Azure DNS selection, and pre/post-failover API data checks. The full recovery controller passed cloud acceptance for automatic EC2 restart, AWS rejoin, controlled failback, and Azure standby restoration. An external fresh-connection probe confirmed writes on AWS, Azure, then AWS, and all 225 acknowledged writes were present after recovery. Independent monitoring and repeated failure measurements are pending. Progress is recorded in the [roadmap](docs/ROADMAP.md).
+### Recovery measurements
+
+Across [three paired EC2 stop drills](docs/instruction/giaidoan9_do_va_so_sanh_failover.md), the first successful write after the stop request arrived **72.8 seconds earlier on average** with Azure standby. Including failback, total write downtime was longer in two of three pairs. The AWS-only baseline included manual K3s startup.
+
+All 2,635 acknowledged writes were present after the six runs. Asynchronous replication still allows data loss if the primary fails before sending its latest WAL.
 
 ## Features
 
