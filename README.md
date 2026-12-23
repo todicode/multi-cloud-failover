@@ -10,9 +10,29 @@ The diagram shows the initial roles in the cloud lab. The test infrastructure ha
 
 - **Requests.** Route 53 answers DNS queries based on writer health at `/health/database`. The browser connects directly to the selected Traefik ingress over HTTPS.
 - **Replication.** PostgreSQL 17 streams WAL asynchronously over WireGuard. During AWS rejoin, Azure sends data back to AWS.
-- **Recovery.** The [controller](scripts/cloud/recovery.py) confirms EC2 has stopped before promoting Azure. For failback, it pauses writes, waits for AWS to replay the final WAL position, stops PostgreSQL on Azure, then promotes AWS and rebuilds the Azure standby.
+- **Service routing.** Traefik routes requests through `issues-app:80` to FastAPI on port 8080. FastAPI connects through `postgres:5432`, whose EndpointSlice points to the local WireGuard address.
 
-> **Network note:** The diagram lists application ports alongside firewall rules. Port 8080 serves the internal FastAPI workload and PostgreSQL uses TCP 5432 on the private tunnel. Neither requires public ingress. See the [AWS](deploy/terraform/aws/security.tf) and [Azure](deploy/terraform/azure/security.tf) rules.
+## Automated recovery
+
+The [Azure controller](scripts/cloud/recovery.py) coordinates the following three phases. Select any diagram to view it at full size.
+
+### 1. Failover from AWS to Azure
+
+The watcher requires three consecutive failure observations and confirms EC2 has stopped before promoting Azure. The times below are cumulative measurements from the EC2 stop request in run B02.
+
+[![Failover in B02 from failure detection and EC2 fencing to the first successful write through the shared hostname](images/failover-automation/aws-to-azure.png)](images/failover-automation/aws-to-azure.png)
+
+### 2. AWS rejoin
+
+After verifying a write through the shared hostname, the controller starts the 300-second minimum Azure writer window and restarts EC2. A boot guard keeps the old writer offline while the worker rebuilds AWS as a standby on a fresh volume.
+
+[![AWS rejoin with K3s boot guard, a fresh PVC, a base backup from Azure and streaming verification](images/failover-automation/aws-rejoin.png)](images/failover-automation/aws-rejoin.png)
+
+### 3. Failback to AWS
+
+Once the minimum window has elapsed and replication checks pass, the controller pauses Azure writes and waits for AWS to replay the final WAL position. It stops PostgreSQL on Azure while keeping the watcher online, promotes AWS, verifies writes and rebuilds Azure as the standby.
+
+[![Failback through a WAL replay barrier, Azure database fencing, AWS promotion and Azure standby restoration](images/failover-automation/azure-to-aws.png)](images/failover-automation/azure-to-aws.png)
 
 ## Project status
 
